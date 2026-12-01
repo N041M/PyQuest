@@ -41,7 +41,7 @@ def valid_username(name):
     """Letters, digits, dash, underscore, max 32 -- names become folder names,
     so anything else (spaces, dots, slashes) is rejected before it can write
     outside users/."""
-    return bool(USERNAME_RE.match(name or ""))
+    return isinstance(name, str) and bool(USERNAME_RE.match(name))
 
 
 def current_user():
@@ -151,7 +151,7 @@ def load_progress(puzzles):
     path = progress_path()
     if os.path.exists(path):
         try:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 data = json.load(f)
             if not isinstance(data, dict):   # valid JSON but not a progress
                 raise ValueError("progress.json is not an object")
@@ -216,7 +216,7 @@ def load_answers():
     path = answers_path()
     if os.path.exists(path):
         try:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 data = json.load(f)
             if not isinstance(data, dict):   # valid JSON but not answers
                 raise ValueError("answers.json is not an object")
@@ -242,7 +242,7 @@ def work_path():
 def read_work():
     path = work_path()
     if os.path.isfile(path):
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return f.read()
     return ""
 

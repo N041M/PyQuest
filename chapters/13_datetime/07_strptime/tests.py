@@ -21,3 +21,5 @@ def check(T):
     T.uses_import("datetime",
                   because="Parse with datetime.strptime and read .hour, not by "
                           "slicing the string.")
+    T.uses_call("strptime",
+                because="Parse the timestamp using datetime.strptime(text, fmt).")

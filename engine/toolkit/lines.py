@@ -17,7 +17,9 @@ from .constructs import OPS
 class LinesMixin:
 
     def print_expr(self, i, because=""):
-        calls = sorted(self._print_calls(),
+        idxs = self._print_call_idxs()
+        live_idxs = self._live_filter(idxs, "expr", min_count=len(idxs))
+        calls = sorted((self._node(k) for k in live_idxs),
                        key=lambda c: (c.lineno, c.col_offset))
         if len(calls) <= i:
             raise LessonNotUsedError("at least %d separate print() calls"

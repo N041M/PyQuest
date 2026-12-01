@@ -9,6 +9,7 @@ It works the same on macOS (zsh), Linux / Codespaces (bash), and Windows
 
 import os
 import sys
+import shlex
 import subprocess
 
 from .config import ROOT, load_settings
@@ -74,7 +75,8 @@ def _launch(kind, exe):
 
     if kind == "powershell":
         ps1 = os.path.join(sh, "pyquest.ps1")
-        cmd = ". '%s'; & '%s' '%s' menu" % (ps1, py, ENTRY)
+        q = lambda s: "'" + s.replace("'", "''") + "'"
+        cmd = ". %s; & %s %s menu" % (q(ps1), q(py), q(ENTRY))
         # -ExecutionPolicy Bypass so dot-sourcing pyquest.ps1 works under the
         # default (Restricted/RemoteSigned) policy. It applies ONLY to this
         # spawned process -- no admin, no change to the system/user policy.
@@ -86,6 +88,7 @@ def _launch(kind, exe):
     import tempfile
     import shutil
     rc_src = os.path.join(sh, "pyquest.%s" % kind)
+    q_rc, q_py, q_entry = shlex.quote(rc_src), shlex.quote(py), shlex.quote(ENTRY)
     tmp = tempfile.mkdtemp(prefix="pyquest_start_")
     try:
         if kind == "zsh":
@@ -100,13 +103,13 @@ def _launch(kind, exe):
             body = (
                 '[ -f "$HOME/.zshenv" ] && source "$HOME/.zshenv"\n'
                 '[ -f "$HOME/.zshrc" ] && source "$HOME/.zshrc"\n'
-                'source "%s"\n'
+                'source %s\n'
                 'export PYQUEST_SHELL=1\n'
                 'autoload -Uz add-zsh-hook\n'
                 '_pq_open_menu() { add-zsh-hook -d precmd _pq_open_menu; '
-                '"%s" "%s" menu; }\n'
-                'add-zsh-hook precmd _pq_open_menu\n' % (rc_src, py, ENTRY))
-            with open(os.path.join(tmp, ".zshrc"), "w") as f:
+                '%s %s menu; }\n'
+                'add-zsh-hook precmd _pq_open_menu\n' % (q_rc, q_py, q_entry))
+            with open(os.path.join(tmp, ".zshrc"), "w", encoding="utf-8") as f:
                 f.write(body)
             env = dict(os.environ, ZDOTDIR=tmp)
             return subprocess.call([exe, "-i"], env=env)
@@ -115,13 +118,13 @@ def _launch(kind, exe):
         rc = os.path.join(tmp, "rc")
         body = (
             '[ -f "$HOME/.bashrc" ] && source "$HOME/.bashrc"\n'
-            'source "%s"\n'
+            'source %s\n'
             'export PYQUEST_SHELL=1\n'
             '_pq_old_pc="$PROMPT_COMMAND"\n'
             '_pq_open_menu() { PROMPT_COMMAND="$_pq_old_pc"; unset _pq_old_pc; '
-            'unset -f _pq_open_menu; "%s" "%s" menu; }\n'
-            'PROMPT_COMMAND="_pq_open_menu"\n' % (rc_src, py, ENTRY))
-        with open(rc, "w") as f:
+            'unset -f _pq_open_menu; %s %s menu; }\n'
+            'PROMPT_COMMAND="_pq_open_menu"\n' % (q_rc, q_py, q_entry))
+        with open(rc, "w", encoding="utf-8") as f:
             f.write(body)
         return subprocess.call([exe, "--rcfile", rc, "-i"])
     finally:

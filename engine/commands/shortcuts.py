@@ -15,6 +15,11 @@ from ..i18n import t
 
 def _shortcuts_paths():
     home = os.path.expanduser("~")
+    if os.name == "nt":
+        ps1 = os.path.join(ROOT, "shell", "pyquest.ps1")
+        profile = os.path.join(home, "Documents", "PowerShell",
+                               "Microsoft.PowerShell_profile.ps1")
+        return ps1, profile
     shell = os.environ.get("SHELL", "")
     if shell.endswith("bash"):
         return os.path.join(ROOT, "shell", "pyquest.bash"), \
@@ -31,6 +36,8 @@ def _shortcuts_label():
 
 def _local_source_cmd():
     shortcuts, _ = _shortcuts_paths()
+    if os.name == "nt":
+        return ". '%s'" % shortcuts.replace("'", "''")
     return 'source "%s"' % shortcuts
 
 
@@ -38,7 +45,7 @@ def _is_persistent():
     shortcuts, rc = _shortcuts_paths()
     if not os.path.isfile(rc):
         return False
-    with open(rc) as f:
+    with open(rc, encoding="utf-8") as f:
         return shortcuts in f.read()
 
 
@@ -48,9 +55,16 @@ def _install_persistent():
         return "nofile", rc
     if _is_persistent():
         return "installed", rc
-    with open(rc, "a") as f:
-        f.write('\n# PyQuest shell shortcuts\n'
-                '[ -f "%s" ] && source "%s"\n' % (shortcuts, shortcuts))
+    os.makedirs(os.path.dirname(rc) or ".", exist_ok=True)
+    with open(rc, "a", encoding="utf-8") as f:
+        if os.name == "nt":
+            f.write("\n# PyQuest shell shortcuts\n"
+                    "if (Test-Path '%s') { . '%s' }\n"
+                    % (shortcuts.replace("'", "''"),
+                       shortcuts.replace("'", "''")))
+        else:
+            f.write('\n# PyQuest shell shortcuts\n'
+                    '[ -f "%s" ] && source "%s"\n' % (shortcuts, shortcuts))
     return "added", rc
 
 
@@ -58,17 +72,18 @@ def _uninstall_persistent():
     shortcuts, rc = _shortcuts_paths()
     if not os.path.isfile(rc):
         return False, rc
-    with open(rc) as f:
+    with open(rc, encoding="utf-8") as f:
         lines = f.readlines()
     kept, removed = [], False
     for ln in lines:
         if ln.strip() == "# PyQuest shell shortcuts" or (
-                "source" in ln and shortcuts in ln):
+                shortcuts in ln and ("source" in ln or ". '" in ln
+                                     or '. "' in ln)):
             removed = True
             continue
         kept.append(ln)
     if removed:
-        with open(rc, "w") as f:
+        with open(rc, "w", encoding="utf-8") as f:
             f.writelines(kept)
     return removed, rc
 

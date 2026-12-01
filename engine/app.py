@@ -94,7 +94,7 @@ def dispatch(args, puzzles, by_id, prog):
     elif cmd == "map":
         cmd_map(puzzles, by_id, prog, arg)
     elif cmd == "search":
-        cmd_search(puzzles, by_id, prog, arg)
+        cmd_search(puzzles, by_id, prog, " ".join(args[1:]))
     elif cmd == "resume":
         cmd_resume(puzzles, by_id, prog)
     elif cmd == "stats":

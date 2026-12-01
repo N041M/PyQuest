@@ -187,7 +187,10 @@ def _user_rename(old, new, prog):
         print(paint("  %s " % NO + t("user.exists", "Profile '%s' already "
                     "exists.") % new, "yellow"))
         return prog
-    rename_user(old, new)
+    if not rename_user(old, new):
+        print(paint("  %s " % NO + t("user.rename_failed",
+                    "Couldn't rename '%s' to '%s'.") % (old, new), "yellow"))
+        return prog
     if old == current_user():
         set_setting("user", new)
     print(paint("  %s " % OK + t("user.renamed", "Renamed '%s' to '%s'.")

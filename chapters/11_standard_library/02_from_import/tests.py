@@ -20,6 +20,6 @@ def check(T):
     for c in cases():
         T.eq(T.call("simplify", *c.args), c.expect,
              because="simplify(%r, %r) reduces to %r" % (c.args + (c.expect,)))
-    T.uses_import("math",
+    T.uses_import("math", from_=True,
                   because="Reduce with gcd from the math module (from math "
-                          "import gcd), not a hand-written gcd loop.")
+                          "import gcd), not a hand-written gcd loop or plain import.")

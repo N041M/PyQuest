@@ -28,3 +28,5 @@ def check(T):
     T.uses_import("re",
                   because="Collapse each digit run with re.sub(r'\\d+', '#', ...), "
                           "not a character-by-character loop.")
+    T.uses_call("sub",
+                because="Use re.sub(r'\\d+', '#', text) to replace matches directly.")

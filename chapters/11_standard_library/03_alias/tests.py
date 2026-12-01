@@ -17,6 +17,6 @@ def check(T):
     for c in cases():
         T.approx(T.call("average", *c.args), c.expect,
                  because="average(%r) is the mean, %r" % (c.args[0], c.expect))
-    T.uses_import("statistics",
+    T.uses_import("statistics", alias=True,
                   because="Take the mean from the statistics module (imported as "
                           "stats), not sum(nums) / len(nums) by hand.")

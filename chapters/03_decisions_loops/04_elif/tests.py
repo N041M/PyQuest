@@ -17,4 +17,4 @@ def check(T):
         n = random_int(-30, 30)
         T.eq(T.run(stdin="%d\n" % n), label(n),
              because="%d is %s." % (n, label(n)))
-    T.uses_if(because="Use if / elif / else -- not a one-line trick.")
+    T.uses_if(elif_=True, because="Use if / elif / else -- not a one-line trick.")

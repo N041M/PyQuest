@@ -20,3 +20,5 @@ def check(T):
     T.uses_import("datetime",
                   because="Parse with date.fromisoformat and read its attributes, "
                           "not text.split('-').")
+    T.uses_call("fromisoformat",
+                because="Use date.fromisoformat(text) instead of splitting the string.")

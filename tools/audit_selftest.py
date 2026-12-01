@@ -948,7 +948,12 @@ def _engine_selftest():
         Enter/Backspace/Tab, a lone ESC, EOF, and printables. Pure, so it is
         verified without a terminal; supported() is False in this piped run."""
         from engine import keys
-        assert not keys.supported(), "raw input claimed under a pipe"
+        saved_out = sys.stdout
+        sys.stdout = io.StringIO()
+        try:
+            assert not keys.supported(), "raw input claimed under a pipe"
+        finally:
+            sys.stdout = saved_out
         d = keys.decode
         assert d(b"\x1b[A") == keys.UP and d(b"\x1bOA") == keys.UP
         assert d(b"\x1b[B") == keys.DOWN and d(b"\x1b[C") == keys.RIGHT
@@ -2084,6 +2089,290 @@ def _engine_selftest():
         assert "█" in line and "·" in line
         assert sparkline([]) == ""
 
+    def t_keys_utf8_and_csi():
+        """POSIX key reading decodes multi-byte UTF-8 characters intact and
+        consumes full CSI sequences (e.g. Delete ESC [ 3 ~) without leaking
+        trailing bytes."""
+        if os.name == "nt":
+            return
+        from engine import keys
+        r_fd, w_fd = os.pipe()
+        saved_in = sys.stdin
+        try:
+            os.write(w_fd, "č".encode("utf-8") + b"\x1b[3~a")
+            os.close(w_fd)
+            w_fd = None
+            sys.stdin = os.fdopen(r_fd, "r", closefd=False)
+            assert keys._read_posix() == "č"
+            assert keys._read_posix() == keys.ESC
+            assert keys._read_posix() == "a"
+        finally:
+            sys.stdin.close()
+            sys.stdin = saved_in
+            os.close(r_fd)
+            if w_fd is not None:
+                os.close(w_fd)
+
+    def t_object_tape_make_crash():
+        """A failing constructor during object-tape replay still pushes a slot
+        onto objs so later make/attr references stay aligned."""
+        code = ("class A:\n    def __init__(self, x):\n        self.x = x\n"
+                "class B:\n    def __init__(self, y):\n        self.y = y\n")
+        path, T = learner(code)
+        try:
+            a = T.make("A", 1)
+            b = T.make("B", 2)
+            assert T.attr(a, "x") == 1 and T.attr(b, "y") == 2
+            g = {"A": type("A", (), {"__init__": lambda self, x: 1 / 0}),
+                 "B": type("B", (), {"__init__": lambda self, y: setattr(self, "y", y)})}
+            sig = T._object_sig(g)
+            assert any("attr:y:2" in s for s in sig), sig
+        finally:
+            T.close()
+            os.unlink(path)
+
+    def t_shortcuts_windows():
+        """On Windows, shortcuts.py targets shell/pyquest.ps1 instead of zsh."""
+        from engine.commands import shortcuts
+        orig_name = shortcuts.os.name
+        try:
+            shortcuts.os.name = "nt"
+            script, rc = shortcuts._shortcuts_paths()
+            assert script.endswith("pyquest.ps1") and not rc.endswith(".zshrc")
+        finally:
+            shortcuts.os.name = orig_name
+
+    def t_search_when_rename_guards():
+        """Multi-word search, midnight calendar date in _when, rename failure
+        check, malformed JSON guards, and sandbox cleanup."""
+        import datetime
+        import shutil
+        import contextlib
+        from engine import app, config, state
+        from engine.commands import profiles
+        from engine.commands.transfer import _sanitize_progress
+        from engine.commands.views import _when
+        # multi-word search
+        puzzles = [
+            {"id": "1.1", "index": 0, "ch_num": 1, "ch_title": "Basics",
+             "dir": "", "meta": {"title": "Word count", "concept": ""}},
+            {"id": "5.10", "index": 1, "ch_num": 5, "ch_title": "Tools",
+             "dir": "", "meta": {"title": "Capstone: word report", "concept": ""}},
+        ]
+        by_id = {p["id"]: p for p in puzzles}
+        prog = {"mode": "normal", "completed": [], "stats": {},
+                "highest": 0, "current": "1.1", "active": False}
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            app.dispatch(["search", "word", "report"], puzzles, by_id, prog)
+        assert "5.10" in buf.getvalue() and "1.1" not in buf.getvalue()
+        # _when across midnight
+        yday = datetime.datetime.combine(
+            datetime.date.today() - datetime.timedelta(days=1),
+            datetime.time(23, 59, 0))
+        assert "yesterday" in _when(yday.isoformat())
+        # _user_rename checks return value
+        saved = (profiles.list_users, profiles.rename_user,
+                 profiles.current_user, profiles.set_setting)
+        calls = []
+        try:
+            profiles.list_users = lambda: ["alice"]
+            profiles.rename_user = lambda o, n: False
+            profiles.current_user = lambda: "alice"
+            profiles.set_setting = lambda k, v: calls.append((k, v))
+            buf2 = io.StringIO()
+            with contextlib.redirect_stdout(buf2):
+                profiles._user_rename("alice", "Alice", {})
+            assert not calls and "Renamed" not in buf2.getvalue()
+        finally:
+            (profiles.list_users, profiles.rename_user,
+             profiles.current_user, profiles.set_setting) = saved
+        # malformed JSON guards
+        assert state.valid_username(123) is False
+        out, _ = _sanitize_progress(
+            {"completed": [{"x": 1}, "1.1"], "stats": ["bad"]}, by_id, puzzles)
+        assert out["completed"] == ["1.1"] and out["stats"] == {}
+        out2, _ = _sanitize_progress(
+            {"completed": "bad", "stats": {"1.1": {"attempts": "abc"}}},
+            by_id, puzzles)
+        assert out2["completed"] == [] and out2["stats"]["1.1"]["attempts"] == 0
+        # sandbox cleanup
+        path, T = learner("pass\n")
+        try:
+            sb = T.sandbox()
+            assert os.path.isdir(sb)
+            T.close()
+            assert not os.path.exists(sb)
+        finally:
+            os.unlink(path)
+
+    def t_grader_hardening():
+        """File-writing liveness, empty-stdout lesson_guard, bool/int strict
+        asserts, runtime SyntaxError classification, and all liveness/construct
+        bypass regressions."""
+        import shutil
+        from audit import lesson_guard
+        from engine.toolkit import LessonNotUsedError
+
+        # 1. combined with-open on file-writing script is live
+        path, T = learner(
+            'with open("in.txt") as s, open("out.txt", "w") as d:\n'
+            '    d.write(s.read().upper())\n', mode="script")
+        try:
+            T.run(files={"in.txt": "hi\n"})
+            T.eq(T.file("out.txt"), "HI")
+            T.uses_with_open()
+        finally:
+            T.close()
+            os.unlink(path)
+
+        # 2. lesson_guard flags empty-stdout file script
+        d = tempfile.mkdtemp(prefix="pyquest_selftest_")
+        try:
+            with open(os.path.join(d, "tests.py"), "w", encoding="utf-8") as f:
+                f.write("def check(T):\n    T.run()\n    T.eq(T.file('a'), 'x')\n")
+            class Rec:
+                stdin_runs = [("", ""), ("hi\n", "")]
+            assert lesson_guard(
+                {"id": "z.z", "dir": d,
+                 "meta": {"title": "t", "concept": "c", "mode": "script"}},
+                Rec()) == "exposed"
+        finally:
+            shutil.rmtree(d)
+
+        # 3. bool vs int strictness + runtime eval SyntaxError is PuzzleCrashError
+        path, T = learner('print(eval("07"))\n', mode="script")
+        try:
+            for fn in (lambda: T.eq(1, True), lambda: T.approx(True, 1.0)):
+                try:
+                    fn()
+                except WrongResultError:
+                    pass
+                else:
+                    raise AssertionError("bool/int mismatch accepted")
+            try:
+                T.run()
+            except PuzzleCrashError:
+                pass
+            except PuzzleSyntaxError:
+                raise AssertionError("runtime eval SyntaxError misclassified")
+        finally:
+            T.close()
+            os.unlink(path)
+
+        # 4. bypasses that must raise LessonNotUsedError
+        def must_reject(code, mode, run_fn, check_fn, label):
+            p, tk = learner(code, mode=mode)
+            try:
+                run_fn(tk)
+                try:
+                    check_fn(tk)
+                except LessonNotUsedError:
+                    return
+                raise AssertionError(label)
+            finally:
+                tk.close()
+                os.unlink(p)
+
+        must_reject(
+            'import sys, os\n_ = __file__\nsys.stdin.fileno()\n'
+            'sys.stdout.fileno()\nif os.path.basename(sys.argv[0]) == "x": 1/0\n'
+            'if False:\n    int("0")\nprint(eval(input()) * 2)\n',
+            "script",
+            lambda tk: tk.eq(tk.run(stdin="5\n"), "10"),
+            lambda tk: tk.uses_call("int"),
+            "env check killed script liveness")
+        must_reject(
+            'def fact(n):\n'
+            '    if fact.__code__.co_filename == "<liveness>": raise SystemExit()\n'
+            '    if False:\n        fact(0)\n'
+            '    r = 1\n    for i in range(2, n + 1): r *= i\n    return r\n',
+            "import",
+            lambda tk: tk.eq(tk.call("fact", 5), 120),
+            lambda tk: tk.uses_call("fact"),
+            "co_filename killed import liveness")
+        must_reject(
+            'n = int(input())\ni = 0\nwhile i < n:\n    print(i)\n    i += 1\n'
+            'for _d in [0]:\n    pass\n_ = _d\n',
+            "script",
+            lambda tk: tk.eq(tk.run(stdin="3\n"), "0\n1\n2"),
+            lambda tk: tk.uses_for(),
+            "NameError chaff passed uses_for")
+        must_reject(
+            's = input()\nout = ""\nfor i in range(min(3, len(s))): out += s[i]\n'
+            'if len(str("a"[:1])) > 2: 1 / 0\nprint(out)\n',
+            "script",
+            lambda tk: tk.eq(tk.run(stdin="hello\n"), "hel"),
+            lambda tk: tk.uses_slice(),
+            "tripwire chaff passed uses_slice")
+        must_reject(
+            'if False:\n    print(2 + 3 * 4)\n'
+            'import sys\nsys.stdout.write("14\\n")\n',
+            "script",
+            lambda tk: tk.eq(tk.run(), "14"),
+            lambda tk: tk.line_uses_op(0, "*"),
+            "dead print satisfied line_uses_op")
+        must_reject(
+            'def safe_div(a, b):\n    try:\n        if b == 0: return None\n'
+            '        return a / b\n    except ZeroDivisionError:\n        return None\n',
+            "import",
+            lambda tk: (tk.eq(tk.call("safe_div", 6, 2), 3.0),
+                        tk.eq(tk.call("safe_div", 6, 0), None)),
+            lambda tk: tk.uses_try(),
+            "LBYL in try/except bypassed uses_try")
+        must_reject(
+            'n = int(input())\ntotal = 0\nfor _ in range(n): total += int(input())\n'
+            'box = []\nbox.append(total)\nprint(sum(box))\n',
+            "script",
+            lambda tk: tk.eq(tk.run(stdin="2\n3\n5\n"), "8"),
+            lambda tk: tk.uses_call_on_collection("sum"),
+            "empty list + scalar append bypassed uses_call_on_collection")
+        must_reject(
+            'def squares(nums):\n    res = [x * x for x in nums]\n'
+            '    return list(map(lambda x: x, nums and res))\n',
+            "import",
+            lambda tk: tk.eq(tk.call("squares", [2, 3]), [4, 9]),
+            lambda tk: tk.uses_call_over_param("map"),
+            "BoolOp bypassed uses_call_over_param")
+        must_reject(
+            'def has_neg(nums):\n    flag = False\n'
+            '    for x in nums:\n        if x < 0: flag = True\n'
+            '    return any(flag for _ in nums)\n',
+            "import",
+            lambda tk: tk.eq(tk.call("has_neg", [1, -2]), True),
+            lambda tk: tk.uses_predicate_over_param("any"),
+            "unused loop var bypassed uses_predicate_over_param")
+        must_reject(
+            'def evens(nums):\n    yield from list(x for x in nums if x % 2 == 0)\n',
+            "import",
+            lambda tk: tk.eq(list(tk.call("evens", [1, 2, 3, 4])), [2, 4]),
+            lambda tk: tk.uses_yield("evens"),
+            "yield from list(genexpr) bypassed uses_yield")
+        must_reject(
+            'def chain(a, b):\n    for x in a: yield x\n    for x in b: yield x\n',
+            "import",
+            lambda tk: tk.eq(list(tk.call("chain", [1], [2])), [1, 2]),
+            lambda tk: tk.uses_yield("chain", yield_from=True),
+            "plain yield passed uses_yield(yield_from=True)")
+        must_reject(
+            'import math\ndef f(a, b): return math.gcd(a, b)\n',
+            "import",
+            lambda tk: tk.eq(tk.call("f", 6, 4), 2),
+            lambda tk: tk.uses_import("math", from_=True),
+            "plain import passed uses_import(from_=True)")
+        must_reject(
+            'import math\ndef f(a, b): return math.gcd(a, b)\n',
+            "import",
+            lambda tk: tk.eq(tk.call("f", 6, 4), 2),
+            lambda tk: tk.uses_import("math", alias=True),
+            "unaliased import passed uses_import(alias=True)")
+        must_reject(
+            'def greet(*args, _unused=0): return args[0]\n',
+            "import",
+            lambda tk: tk.eq(tk.call("greet", "hi"), "hi"),
+            lambda tk: tk.uses_default_param("greet"),
+            "unused default param bypassed uses_default_param")
+
     for fn in (t_exit, t_hang_call, t_hang_unswallowable, t_stdin_in_raises,
                t_print_captured, t_sandbox_files, t_file_missing_translated,
                t_classes, t_uses_class_named,
@@ -2112,7 +2401,10 @@ def _engine_selftest():
                t_wipe_everything, t_check_unchanged_notice, t_first_diff,
                t_map_folds, t_brief_prints, t_doctor_smoke,
                t_crash_glossary, t_locale_pack, t_chapter_intro,
-               t_textbook_topic, t_sparkline):
+               t_textbook_topic, t_sparkline,
+               t_keys_utf8_and_csi, t_object_tape_make_crash,
+               t_shortcuts_windows, t_search_when_rename_guards,
+               t_grader_hardening):
         case(fn.__name__[2:], fn)
 
     bad = 0

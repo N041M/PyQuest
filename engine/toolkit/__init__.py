@@ -78,3 +78,7 @@ class Toolkit(RunnersMixin, AssertsMixin, LivenessMixin, ConstructsMixin,
     def printed(self):
         """Stdout captured from the last guarded load/call."""
         return self.guard.printed
+
+    def close(self):
+        """Remove the temporary sandbox directory."""
+        self.guard.close()

@@ -9,4 +9,4 @@ def check(T):
         n = random_int(-50, 50)
         T.eq(T.run(stdin="%d\n" % n), "even" if n % 2 == 0 else "odd",
              because="%d is %s." % (n, "even" if n % 2 == 0 else "odd"))
-    T.uses_if(because="Use an if/else statement.")
+    T.uses_if(else_=True, because="Use an if/else statement.")

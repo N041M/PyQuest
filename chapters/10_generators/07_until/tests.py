@@ -30,6 +30,17 @@ def check(T):
                                "generator -- not a finished list.")
         T.eq(list(gen), c.expect,
              because="until_zero(%r) should yield %r." % (c.args[0], c.expect))
+
+    class _LazyProbe:
+        def __iter__(self):
+            yield 5
+            raise RuntimeError("until_zero consumed ahead eagerly instead of yielding")
+
+    fn = T.func("until_zero")
+    lg = T._guarded("checking laziness of until_zero", fn, _LazyProbe())
+    T.eq(T._guarded("pulling first value", next, lg), 5,
+         because="until_zero must yield lazily without buffering until 0.")
+
     T.uses_yield("until_zero",
                  because="The lesson is yielding then stopping early: emit each "
                          "number with yield and return at the first 0, in "

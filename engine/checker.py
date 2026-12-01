@@ -162,6 +162,8 @@ def cmd_check(puzzles, by_id, prog):
         archive_work(cur, answers, solved=True)
         _solved(cur, prog, puzzles, newly)
         _run_bonus(tests, T)
+    finally:
+        T.close()
 
 
 def _crash_tip(detail):

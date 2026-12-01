@@ -16,4 +16,18 @@ DODGES = [
      '    f.write(old + entry + "\\n")\n'),
     ("ignores the file entirely, prints instead",
      'print(input())\n'),
+    ("bare open() without with statement",
+     'entry = input()\n'
+     'f = open("log.txt", "a")\n'
+     'f.write(entry + "\\n")\n'
+     'f.close()\n'),
+    ("check existence then read and rewrite with w mode",
+     'import os\n'
+     'entry = input()\n'
+     'old = ""\n'
+     'if os.path.exists("log.txt"):\n'
+     '    with open("log.txt") as f:\n'
+     '        old = f.read()\n'
+     'with open("log.txt", "w") as f:\n'
+     '    f.write(old + entry + "\\n")\n'),
 ]

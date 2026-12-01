@@ -32,7 +32,9 @@ this guard; `python3 tools/audit.py --engine` pins these guarantees.
 import io
 import os
 import sys
+import shutil
 import signal
+import weakref
 import tempfile
 
 from .errors import PuzzleCrashError
@@ -61,6 +63,7 @@ class ExecutionGuard:
         self.timeout = timeout
         self.printed = ""           # stdout captured from the last guarded run
         self._sandbox = None
+        self._finalizer = None
 
     def sandbox(self):
         """The temp directory all learner code runs in. Shared across the
@@ -68,7 +71,16 @@ class ExecutionGuard:
         the next (which file puzzles may rely on)."""
         if self._sandbox is None:
             self._sandbox = tempfile.mkdtemp(prefix="pyquest_sandbox_")
+            self._finalizer = weakref.finalize(
+                self, shutil.rmtree, self._sandbox, ignore_errors=True)
         return self._sandbox
+
+    def close(self):
+        """Remove the temporary sandbox directory created for this check."""
+        if self._finalizer is not None:
+            self._finalizer()
+            self._finalizer = None
+        self._sandbox = None
 
     def put_file(self, name, content):
         """Create a fixture file the learner's code can open by name."""
@@ -84,8 +96,12 @@ class ExecutionGuard:
         the liveness re-runs, which replay recorded stdin in-process."""
         stdin_text = kwargs.pop("_stdin", "")
         old_stdin, old_stdout = sys.stdin, sys.stdout
-        sys.stdin = io.StringIO(stdin_text)
-        buf = sys.stdout = io.StringIO()
+        stdin_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+        stdin_file.write(stdin_text)
+        stdin_file.seek(0)
+        stdout_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+        sys.stdin = stdin_file
+        sys.stdout = stdout_file
         try:
             old_cwd = os.getcwd()
         except OSError:
@@ -116,6 +132,10 @@ class ExecutionGuard:
                 signal.alarm(0)
                 signal.signal(signal.SIGALRM, old_handler)
             sys.stdin, sys.stdout = old_stdin, old_stdout
+            stdin_file.close()
+            stdout_file.flush()
+            stdout_file.seek(0)
+            self.printed = stdout_file.read()
+            stdout_file.close()
             if old_cwd is not None:
                 os.chdir(old_cwd)
-            self.printed = buf.getvalue()

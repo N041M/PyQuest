@@ -128,7 +128,7 @@ def _when(value):
     dt = _parse_iso(value)
     if dt is None:
         return paint("--", "gray")
-    days = (datetime.datetime.now() - dt).days
+    days = (datetime.date.today() - dt.date()).days
     if days <= 0:
         rel = t("date.today", "today")
     elif days == 1:

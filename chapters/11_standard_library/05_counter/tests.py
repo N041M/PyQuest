@@ -20,5 +20,5 @@ def check(T):
     T.uses_import("collections",
                   because="Count with Counter from collections, not a hand-built "
                           "dict loop.")
-    T.uses_call("Counter",
-                because="The lesson is Counter specifically -- use it to tally.")
+    T.uses_call_over_param("Counter",
+                           because="The lesson is Counter specifically -- pass the input directly to Counter().")

@@ -13,6 +13,7 @@ Mixin contract -- provided by the Toolkit facade:
     self._runs, self._calls   the tape (start empty)
 """
 
+import ast
 import os
 import copy
 import subprocess
@@ -55,9 +56,11 @@ class RunnersMixin:
         for name, content in (files or {}).items():
             self.put_file(name, content)
         try:
+            env = dict(os.environ, PYTHONIOENCODING="utf-8")
             proc = subprocess.run(
                 [PY, self.path], input=stdin, capture_output=True,
-                text=True, timeout=self.timeout, cwd=self.sandbox())
+                text=True, encoding="utf-8", errors="replace",
+                timeout=self.timeout, cwd=self.sandbox(), env=env)
         except subprocess.TimeoutExpired:
             raise PuzzleCrashError(
                 "Your program ran longer than %ds -- maybe an endless loop?"
@@ -66,7 +69,10 @@ class RunnersMixin:
             err = proc.stderr.strip()
             last = err.split("\n")[-1] if err else "unknown error"
             if "SyntaxError" in err or "IndentationError" in err:
-                raise PuzzleSyntaxError(last)
+                try:
+                    ast.parse(self.source())
+                except SyntaxError as e:
+                    raise PuzzleSyntaxError("line %s: %s" % (e.lineno, e.msg))
             raise PuzzleCrashError(last)
         out = normalize(proc.stdout)
         self._runs.append((stdin, dict(files or {}), out))

@@ -30,6 +30,20 @@ def check(T):
         T.eq(list(gen), c.expect,
              because="running_total(%r) should yield %r."
                      % (c.args[0], c.expect))
+
+    class _LazyProbe:
+        def __iter__(self):
+            yield 1
+            yield 2
+            raise RuntimeError("running_total consumed the whole input eagerly")
+
+    fn = T.func("running_total")
+    lg = T._guarded("checking laziness of running_total", fn, _LazyProbe())
+    T.eq(T._guarded("pulling first total", next, lg), 1,
+         because="running_total must yield lazily without buffering the whole input.")
+    T.eq(T._guarded("pulling second total", next, lg), 3,
+         because="running_total must yield lazily without buffering the whole input.")
+
     T.uses_yield("running_total",
                  because="The lesson is state across yields: keep a total in a "
                          "variable and yield it in running_total itself -- not "

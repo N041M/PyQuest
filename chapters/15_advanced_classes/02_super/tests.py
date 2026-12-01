@@ -32,3 +32,5 @@ def check(T):
                    "is set by Animal's init, not assigned by hand.")
     T.uses_class("Dog", because="Dog extends Animal via super().")
     T.uses_class("Animal", because="Animal is the base class.")
+    T.uses_call("super",
+                because="Call super().__init__(name) instead of naming Animal directly.")

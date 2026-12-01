@@ -19,3 +19,5 @@ def check(T):
     T.uses_import("datetime",
                   because="Render with strftime('%d/%m/%Y') on a date, not by "
                           "rearranging split pieces of the string.")
+    T.uses_call("strftime",
+                because="Format the date using .strftime('%d/%m/%Y').")

@@ -122,8 +122,13 @@ def keys_selftest():
         assert d(b"q") == "q" and d(b"\x1b[Z") == keys.ESC
 
     def t_supported_off_pipe():
-        # under the audit's pipe, stdout is not a tty
-        assert keys.supported() is False, "claimed raw input under a pipe"
+        import io
+        saved_out = sys.stdout
+        sys.stdout = io.StringIO()
+        try:
+            assert keys.supported() is False, "claimed raw input under a pipe"
+        finally:
+            sys.stdout = saved_out
 
     # ---- real pty ----------------------------------------------------------
     def t_supported_on_pty():

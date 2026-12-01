@@ -21,6 +21,24 @@ def check(T):
                                "generator -- not a finished list.")
         T.eq(list(gen), c.expect,
              because="evens(%r) should yield %r." % (c.args[0], c.expect))
+
+    # Laziness check: pulling two evens from a stream must not consume the
+    # whole input first (defeats building a list eagerly then `yield from`).
+    class _LazyProbe:
+        def __iter__(self):
+            yield 1
+            yield 2
+            yield 3
+            yield 4
+            raise RuntimeError("evens consumed the whole input eagerly")
+
+    fn = T.func("evens")
+    lazy_gen = T._guarded("while checking laziness of evens", fn, _LazyProbe())
+    T.eq(T._guarded("pulling first even", next, lazy_gen), 2,
+         because="evens must yield lazily without buffering the whole input.")
+    T.eq(T._guarded("pulling second even", next, lazy_gen), 4,
+         because="evens must yield lazily without buffering the whole input.")
+
     T.uses_yield("evens",
                  because="The lesson is a guarded yield: emit each even number "
                          "with yield behind an if in evens itself -- not a "

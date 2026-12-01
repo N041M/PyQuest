@@ -371,8 +371,10 @@ def lesson_guard(p, rec):
     if check_inventory(p["dir"]) & LESSON_CHECKS:        # pins HOW, not just WHAT
         return None
     outs = set(out for _, out in rec.stdin_runs)
+    # Empty stdout on every run means output goes to files (not stdout), so
+    # synth's print() impostor cannot cover it.
     synth_covers = (meta.get("mode") == "script" and bool(rec.stdin_runs)
-                    and len(outs) == 1)      # a fixed-output script -> synth bites
+                    and len(outs) == 1 and next(iter(outs)) != "")
     if synth_covers:
         return None
     return "allowed" if p["id"] in GUARDED_OK else "exposed"

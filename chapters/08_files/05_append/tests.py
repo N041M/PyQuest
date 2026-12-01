@@ -28,3 +28,7 @@ def check(T):
         T.eq(T.file("log.txt"), original + entry + "\n",
              because="%r appended to the existing log, nothing erased."
                      % entry)
+
+    T.uses_with_open(
+        mode="a",
+        because="Open log.txt in append mode with `with open(\"log.txt\", \"a\") as f:`.")

@@ -34,6 +34,9 @@ Mixin contract -- needs the tape and the guard:
 
 import ast
 import copy
+import os
+import sys
+import tempfile
 
 from .errors import (PuzzleSyntaxError, PuzzleCrashError,
                      LessonNotUsedError)
@@ -42,7 +45,7 @@ from .textutil import normalize
 
 class LivenessMixin:
 
-    _SENTINELS = (987654321, "\x00sentinel\x00", None, 0.5,
+    _SENTINELS = (987654321, "\x00sentinel\x00", 0, 1, "x", "", None, 0.5,
                   ["\x00item"], [("\x00key", 987654321)],
                   {"\x00key": 987654321}, {"\x00elem"})
     _LIVE_TIMEOUT = 2          # seconds per ablated re-run
@@ -65,20 +68,42 @@ class LivenessMixin:
 
     # ---- behavior signatures: what the program DOES on the recorded inputs --
     def _live_cases(self):
-        """The recorded inputs liveness replays (capped for speed: the first
-        runs are the authored edge cases, the last are randomized)."""
+        """The recorded inputs liveness replays (capped for speed: keep enough
+        leading authored edge cases plus trailing randomized runs)."""
         runs = self._runs
-        if len(runs) > 6:
-            runs = runs[:3] + runs[-3:]
+        if len(runs) > 12:
+            runs = runs[:8] + runs[-4:]
         return runs
 
     def _exec_script(self, tree, stdin, files):
-        """One in-process run of (possibly ablated) script source."""
-        code = compile(tree, "<liveness>", "exec")
-        for name, content in (files or {}).items():
-            self.put_file(name, content)
-        self._guarded("liveness", exec, code, {"__name__": "__main__"},
-                      _stdin=stdin)
+        """One in-process run of (possibly ablated) script source, capturing
+        both stdout and any files written inside a fresh sandbox."""
+        code = compile(tree, self.path, "exec")
+        saved_sb = self.guard._sandbox
+        saved_argv = sys.argv
+        with tempfile.TemporaryDirectory(prefix="pyquest_live_") as live_sb:
+            self.guard._sandbox = live_sb
+            sys.argv = [self.path]
+            try:
+                for name, content in (files or {}).items():
+                    self.put_file(name, content)
+                self._guarded("liveness", exec, code,
+                              {"__name__": "__main__", "__file__": self.path},
+                              _stdin=stdin)
+                written = []
+                for fn in sorted(os.listdir(live_sb)):
+                    fp = os.path.join(live_sb, fn)
+                    if os.path.isfile(fp):
+                        try:
+                            with open(fp, encoding="utf-8", errors="replace") as f:
+                                written.append((fn, normalize(f.read())))
+                        except OSError:
+                            pass
+            finally:
+                sys.argv = saved_argv
+                self.guard._sandbox = saved_sb
+        if written:
+            return "%s\x00FILES:%r" % (normalize(self.printed), written)
         return normalize(self.printed)
 
     def _script_sig(self, tree):
@@ -93,8 +118,8 @@ class LivenessMixin:
     def _import_sig(self, tree):
         """Re-import (possibly ablated) source and replay the recorded calls;
         the signature is every result + everything printed."""
-        code = compile(tree, "<liveness>", "exec")
-        g = {"__name__": "pyquest_liveness"}
+        code = compile(tree, self.path, "exec")
+        g = {"__name__": "pyquest_solution_under_test", "__file__": self.path}
         try:
             self._guarded("liveness", exec, code, g)
         except BaseException:
@@ -158,11 +183,11 @@ class LivenessMixin:
                     sig.append("attr:%s:%r" % (name, getattr(objs[ref], name)))
             except PuzzleCrashError:
                 sig.append(kind + ":\x00CRASH")
-                if kind == "method":
+                if kind in ("make", "method"):
                     objs.append(None)
             except Exception as e:
                 sig.append("%s:\x00RAISES %s" % (kind, type(e).__name__))
-                if kind == "method":
+                if kind in ("make", "method"):
                     objs.append(None)
         return sig
 
@@ -210,13 +235,53 @@ class LivenessMixin:
                             return True
         return False
 
+    @staticmethod
+    def _bound_names(node):
+        """Names assigned or imported by `node` (excluding nested def/class
+        scopes), used to stub out statement removal without fake NameErrors."""
+        names = []
+        stack = [node]
+        while stack:
+            cur = stack.pop()
+            if cur is not node and isinstance(
+                    cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                          ast.Lambda)):
+                continue
+            if isinstance(cur, ast.Name) and isinstance(cur.ctx, ast.Store):
+                if cur.id not in names:
+                    names.append(cur.id)
+            elif isinstance(cur, (ast.Import, ast.ImportFrom)):
+                for alias in cur.names:
+                    bound = alias.asname or alias.name.split(".")[0]
+                    if bound != "*" and bound not in names:
+                        names.append(bound)
+            elif isinstance(cur, ast.ExceptHandler) and cur.name:
+                if cur.name not in names:
+                    names.append(cur.name)
+            stack.extend(ast.iter_child_nodes(cur))
+        return names
+
     def _ablate(self, idx, action, payload):
         """A deep copy of the tree with one node ablated, or None if the
         ablation cannot be expressed."""
         tree = copy.deepcopy(self.tree())
         target = list(ast.walk(tree))[idx]      # walk order is copy-stable
         if action == "remove":
-            ok = self._swap_node(tree, target, ast.Pass())
+            bound = self._bound_names(target)
+            if bound:
+                stubs = [ast.Assign(
+                    targets=[ast.Name(id=n, ctx=ast.Store())],
+                    value=ast.Constant(value=987654321)) for n in bound]
+                repl = ast.If(test=ast.Constant(value=True),
+                              body=stubs, orelse=[])
+            else:
+                repl = ast.Pass()
+            ok = self._swap_node(tree, target, repl)
+        elif action == "unwrap_try":
+            body = list(target.body) + list(target.finalbody)
+            repl = (ast.If(test=ast.Constant(value=True), body=body, orelse=[])
+                    if body else ast.Pass())
+            ok = self._swap_node(tree, target, repl)
         elif action == "subst":
             new = ast.parse(repr(payload), mode="eval").body
             ok = self._swap_node(tree, target, new)
@@ -235,6 +300,7 @@ class LivenessMixin:
 
     _ABLATIONS = {
         "stmt": (("remove", None),),
+        "try_unwrap": (("unwrap_try", None),),
         "bool": (("subst", True), ("subst", False)),
         "trim": (("trim", None),),
     }
@@ -289,7 +355,7 @@ class LivenessMixin:
             except Exception:
                 sig = None
             if sig is None:
-                if kind == "stmt":
+                if kind in ("stmt", "try_unwrap"):
                     return True                  # could not even compile: vital
                 continue
             crashed = diffed = False
@@ -301,7 +367,7 @@ class LivenessMixin:
             if diffed:
                 return True                      # a clean entry changed behavior
             if crashed:
-                if kind == "stmt":
+                if kind in ("stmt", "try_unwrap"):
                     return True                  # removal broke it: it mattered
             else:
                 clean_seen = True                # a fully clean, unchanged run

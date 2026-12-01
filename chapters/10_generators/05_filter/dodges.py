@@ -21,4 +21,11 @@ DODGES = [
     ("yield from a filtering generator expression (genexpr in disguise)",
      'def evens(nums):\n'
      '    yield from (n for n in nums if n % 2 == 0)\n'),
+    ("build a list eagerly in a loop then yield from it",
+     'def evens(nums):\n'
+     '    res = []\n'
+     '    for n in nums:\n'
+     '        if n % 2 == 0:\n'
+     '            res.append(n)\n'
+     '    yield from res\n'),
 ]

@@ -69,7 +69,9 @@ def cmd_export(puzzles, by_id, prog, arg=None):
         print(paint("  %s " % NO + t("transfer.write_fail",
                     "Couldn't write %s (%s).") % (dest, e.strerror), "red"))
         return
-    where = rel(dest) if os.path.abspath(dest).startswith(ROOT) else dest
+    abs_dest = os.path.abspath(dest)
+    where = (rel(dest) if abs_dest == ROOT
+             or abs_dest.startswith(ROOT + os.sep) else dest)
     print(paint("  %s " % OK + t("transfer.exported",
                 "Exported profile '%s' to %s.") % (user, where),
                 "green", "bold"))
@@ -79,6 +81,13 @@ def cmd_export(puzzles, by_id, prog, arg=None):
 
 
 # ---- import ---------------------------------------------------------------
+def _safe_int(val):
+    try:
+        return int(val or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _sanitize_progress(raw, by_id, puzzles):
     """Rebuild a trustworthy progress dict from imported (possibly stale or
     edited) data: drop unknown puzzle ids and recompute the high-water mark so
@@ -87,25 +96,29 @@ def _sanitize_progress(raw, by_id, puzzles):
     out = default_progress(puzzles)
     mode = raw.get("mode")
     out["mode"] = mode if mode in MODES else "normal"
+    raw_completed = raw.get("completed")
+    raw_completed = raw_completed if isinstance(raw_completed, list) else []
     seen, completed = set(), []
-    for pid in raw.get("completed", []) or []:
-        if pid in by_id and pid not in seen:
+    for pid in raw_completed:
+        if isinstance(pid, str) and pid in by_id and pid not in seen:
             seen.add(pid)
             completed.append(pid)
     out["completed"] = completed
+    raw_stats = raw.get("stats")
+    raw_stats = raw_stats if isinstance(raw_stats, dict) else {}
     stats = {}
-    for pid, s in (raw.get("stats") or {}).items():
-        if pid in by_id and isinstance(s, dict):
-            entry = {"attempts": int(s.get("attempts", 0) or 0),
-                     "hints_used": int(s.get("hints_used", 0) or 0)}
+    for pid, s in raw_stats.items():
+        if isinstance(pid, str) and pid in by_id and isinstance(s, dict):
+            entry = {"attempts": _safe_int(s.get("attempts")),
+                     "hints_used": _safe_int(s.get("hints_used"))}
             solved_on = s.get("solved_on")
             if isinstance(solved_on, str):       # keep the first-solve date
                 entry["solved_on"] = solved_on
             stats[pid] = entry
     out["stats"] = stats
     cur = raw.get("current")
-    out["current"] = cur if cur in by_id else (puzzles[0]["id"] if puzzles
-                                               else None)
+    out["current"] = (cur if isinstance(cur, str) and cur in by_id
+                      else (puzzles[0]["id"] if puzzles else None))
     # recompute, never trust an imported index: it gates forward jumps. The
     # learner is entitled to be at least as far as their furthest completed
     # puzzle and the one they're currently sitting on.
@@ -116,7 +129,7 @@ def _sanitize_progress(raw, by_id, puzzles):
     out["active"] = bool(raw.get("active")) or bool(completed)
     created = raw.get("created_at")
     out["created_at"] = created if isinstance(created, str) else now()
-    dropped = len(raw.get("completed", []) or []) - len(completed)
+    dropped = len(raw_completed) - len(completed)
     return out, dropped
 
 

@@ -27,6 +27,14 @@ def check(T):
     T.uses_import("collections",
                   because="Group with a defaultdict from collections, not a "
                           "manual 'if key not in dict' setup.")
-    T.uses_call("defaultdict",
-                because="The lesson is defaultdict specifically -- use it to "
-                        "auto-create each group's list.")
+    import ast
+    dd_idxs = [i for i, n in enumerate(ast.walk(T.tree()))
+               if isinstance(n, ast.Call)
+               and ((isinstance(n.func, ast.Name) and n.func.id == "defaultdict")
+                    or (isinstance(n.func, ast.Attribute) and n.func.attr == "defaultdict"))
+               and len(n.args) == 1 and not n.keywords]
+    T.require_live("defaultdict(list) with a factory argument only",
+                   "create an empty defaultdict(list) instead of wrapping a pre-built dict",
+                   dd_idxs, "expr",
+                   because="The lesson is defaultdict specifically -- use it to "
+                           "auto-create each group's list.")

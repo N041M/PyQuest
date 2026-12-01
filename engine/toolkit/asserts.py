@@ -25,6 +25,8 @@ class AssertsMixin:
             if not match_case:
                 na, ne = na.casefold(), ne.casefold()
             ok = na == ne
+        elif isinstance(a, bool) != isinstance(e, bool):
+            ok = False
         else:
             ok = a == e
         if not ok:
@@ -69,8 +71,10 @@ class AssertsMixin:
         """Numbers within tol; lists/tuples/dicts compared recursively so
         float-bearing structures can be asserted in one call."""
         if isinstance(e, bool):
-            return a == e
+            return isinstance(a, bool) and a == e
         if isinstance(e, (int, float)):
+            if isinstance(a, bool):
+                return False
             try:
                 return abs(a - e) <= tol
             except TypeError:

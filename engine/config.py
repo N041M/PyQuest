@@ -37,12 +37,13 @@ def load_settings():
         except OSError:
             pass
     try:
-        with open(SETTINGS_PATH) as f:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         data = {}
     out = dict(DEFAULT_SETTINGS)
-    out.update(data or {})
+    if isinstance(data, dict):
+        out.update(data)
     return out
 
 
@@ -52,7 +53,7 @@ def write_json(path, data):
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
                                prefix=os.path.basename(path) + ".")
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
         os.replace(tmp, path)
     except BaseException:

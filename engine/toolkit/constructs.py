@@ -109,11 +109,21 @@ class ConstructsMixin:
         self._require_live("a print() call", "print() wasn't used",
                            self._print_call_idxs(), "expr", because)
 
-    def uses_if(self, because=""):
-        self._require_live("an if statement",
-                           "no if was used (a trick avoided it)",
-                           self._find(lambda n: isinstance(n, ast.If)),
-                           "stmt", because)
+    def uses_if(self, else_=False, elif_=False, because=""):
+        def ok(n):
+            if not isinstance(n, ast.If):
+                return False
+            if elif_:
+                return len(n.orelse) == 1 and isinstance(n.orelse[0], ast.If)
+            if else_:
+                return bool(n.orelse)
+            return True
+        want = ("an if / elif statement" if elif_ else
+                "an if / else statement" if else_ else "an if statement")
+        missing = ("no if / elif was used" if elif_ else
+                   "no if / else was used" if else_ else
+                   "no if was used (a trick avoided it)")
+        self._require_live(want, missing, self._find(ok), "stmt", because)
 
     def uses_nested_if(self, because=""):
         """An if nested inside the BODY of another if -- the 'inner check runs
@@ -223,7 +233,8 @@ class ConstructsMixin:
     # nothing). These pin the HOF to its lesson role: it must work over the
     # function's input, or carry the lesson's lambda in the right slot.
     _REPACKAGING = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
-                    ast.List, ast.Tuple, ast.Set, ast.Dict)
+                    ast.List, ast.Tuple, ast.Set, ast.Dict,
+                    ast.IfExp, ast.BoolOp, ast.BinOp)
 
     def _param_names(self):
         """Every def/lambda's parameter names -- the inputs a HOF should
@@ -270,15 +281,58 @@ class ConstructsMixin:
         """A live call to `name` whose argument is a real collection -- a
         variable, a comprehension, or a derived call -- NOT a freshly built
         display literal holding a precomputed answer. Closes the wrapper dodge
-        sum([total]) / min([lo]) / max([hi]), where an accumulator loop did the
-        work and the builtin is a live no-op around a one-element list. Unlike
+        sum([total]) / min([lo]) / max([hi]) (including via a temporary name
+        like box = [total]; sum(box)), where an accumulator loop did the work
+        and the builtin is a live no-op around a one-element list. Unlike
         uses_call_over_param this needs no parameter, so it fits script-mode
         puzzles (the input arrives on stdin, not as an argument)."""
         displays = (ast.List, ast.Tuple, ast.Set, ast.Dict)
+        ctors = {"list", "tuple", "set", "dict"}
+        # Names assigned a non-empty display literal (e.g. box = [total]), or
+        # assigned an empty display literal that is never populated inside a
+        # loop (e.g. box = []; box.append(total)).
+        literal_vars = set()
+        empty_display_vars = set()
+        loop_mutated = set()
+        for node in ast.walk(self.tree()):
+            if isinstance(node, ast.Assign) and isinstance(node.value, displays):
+                non_empty = bool(getattr(node.value, "elts", None)
+                                 or getattr(node.value, "keys", None))
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        if non_empty:
+                            literal_vars.add(t.id)
+                        else:
+                            empty_display_vars.add(t.id)
+            elif isinstance(node, (ast.For, ast.While)):
+                for sub in ast.walk(node):
+                    if (isinstance(sub, ast.Call)
+                            and isinstance(sub.func, ast.Attribute)
+                            and isinstance(sub.func.value, ast.Name)):
+                        loop_mutated.add(sub.func.value.id)
+                    elif (isinstance(sub, ast.AugAssign)
+                          and isinstance(sub.target, ast.Name)):
+                        loop_mutated.add(sub.target.id)
+                    elif (isinstance(sub, ast.Subscript)
+                          and isinstance(sub.ctx, ast.Store)
+                          and isinstance(sub.value, ast.Name)):
+                        loop_mutated.add(sub.value.id)
+        literal_vars |= (empty_display_vars - loop_mutated)
+
+        def is_wrapped_literal(expr):
+            if isinstance(expr, displays):
+                return True
+            if isinstance(expr, ast.Name) and expr.id in literal_vars:
+                return True
+            if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
+                    and expr.func.id in ctors and expr.args
+                    and is_wrapped_literal(expr.args[0])):
+                return True
+            return False
 
         def ok(n):
             return (self._call_named(n, name) and n.args
-                    and not isinstance(n.args[0], displays))
+                    and not is_wrapped_literal(n.args[0]))
 
         self._require_live(
             "%s(...) over a real collection" % name,
@@ -299,8 +353,15 @@ class ConstructsMixin:
             if not (self._call_named(n, name) and n.args):
                 return False
             a = n.args[0]
-            return (isinstance(a, comps) and a.generators
-                    and self._refs_param(a.generators[0].iter, params))
+            if not (isinstance(a, comps) and a.generators
+                    and self._refs_param(a.generators[0].iter, params)):
+                return False
+            # Require the predicate to reference a loop variable, not a
+            # precomputed flag (e.g. `any(flag for _ in nums)`).
+            loop_vars = {x.id for g in a.generators for x in ast.walk(g.target)
+                         if isinstance(x, ast.Name)}
+            return any(isinstance(x, ast.Name) and x.id in loop_vars
+                       for x in ast.walk(a.elt))
 
         self._require_live(
             "%s(<test> for <item> in input)" % name,
@@ -350,10 +411,12 @@ class ConstructsMixin:
 
     def uses_try(self, because=""):
         """A try/except statement -- for puzzles whose lesson IS handling the
-        error (an if-guard would behave the same but dodge the concept)."""
+        error (an if-guard would behave the same but dodge the concept).
+        Ablated by unwrapping try.body without its except handlers so LBYL
+        code wrapped in a dead try/except does not pass."""
         self._require_live("a try/except block", "no try/except was used",
                            self._find(lambda n: isinstance(n, ast.Try)),
-                           "stmt", because)
+                           "try_unwrap", because)
 
     def uses_raise(self, because=""):
         """A raise statement."""
@@ -391,7 +454,14 @@ class ConstructsMixin:
             if not isinstance(n, (ast.ListComp, ast.SetComp, ast.DictComp,
                                   ast.GeneratorExp)):
                 return False
-            return not with_if or any(g.ifs for g in n.generators)
+            if not with_if:
+                return True
+            loop_vars = {x.id for g in n.generators for x in ast.walk(g.target)
+                         if isinstance(x, ast.Name)}
+            return any(not isinstance(cond, ast.Constant)
+                       and any(isinstance(x, ast.Name) and x.id in loop_vars
+                               for x in ast.walk(cond))
+                       for g in n.generators for cond in g.ifs)
         if with_if:
             what = "a comprehension with an if  ([x for x in ... if ...])"
         else:
@@ -411,30 +481,45 @@ class ConstructsMixin:
                            self._find(lambda n: isinstance(n, ast.With)),
                            "stmt", because)
 
-    def uses_with_open(self, because=""):
+    def uses_with_open(self, mode=None, because=""):
         """A `with open(...) as f:` -- the file itself must be opened by a with
         block. The with's context expression has to be an open() call, so an
         unrelated `with io.StringIO()` (which satisfies the generic uses_with)
         won't pass while the file is opened bare. Still liveness-checked: a dead
         `with open(...) as f: pass` decoy doesn't count, so the with-open must
-        be the one actually doing the file I/O the output depends on."""
+        be the one actually doing the file I/O the output depends on.
+        Pass `mode` (e.g. `"a"`) to require that mode letter on `open()`."""
+        def has_mode(call):
+            if mode is None:
+                return True
+            m_node = call.args[1] if len(call.args) >= 2 else next(
+                (k.value for k in call.keywords if k.arg == "mode"), None)
+            return (isinstance(m_node, ast.Constant)
+                    and isinstance(m_node.value, str) and mode in m_node.value)
+
         def ok(n):
             if not isinstance(n, ast.With):
                 return False
             return any(isinstance(it.context_expr, ast.Call)
                        and isinstance(it.context_expr.func, ast.Name)
                        and it.context_expr.func.id == "open"
+                       and has_mode(it.context_expr)
                        for it in n.items)
-        self._require_live("a `with open(...) as f:` block",
-                           "the file wasn't opened with a with statement "
-                           "(a with on something other than open() doesn't "
-                           "count)",
+        want = ("a `with open(..., %r) as f:` block" % mode if mode
+                else "a `with open(...) as f:` block")
+        self._require_live(want,
+                           "the file wasn't opened with the required with open() statement",
                            self._find(ok), "stmt", because)
 
-    def uses_import(self, module=None, because=""):
-        """An import -- optionally of one specific module."""
+    def uses_import(self, module=None, from_=False, alias=False, because=""):
+        """An import -- optionally of one specific module, requiring
+        `from ... import ...` (`from_=True`) or an `as` alias (`alias=True`)."""
         def ok(n):
+            if alias and not any(a.asname for a in getattr(n, "names", ())):
+                return False
             if isinstance(n, ast.Import):
+                if from_:
+                    return False
                 return module is None or any(
                     a.name == module or a.name.startswith(module + ".")
                     for a in n.names)
@@ -444,7 +529,14 @@ class ConstructsMixin:
                 mod = n.module or ""
                 return mod == module or mod.startswith(module + ".")
             return False
-        what = ("an import of %s" % module) if module else "an import statement"
+        if from_ and module:
+            what = "a `from %s import ...` statement" % module
+        elif alias and module:
+            what = "an `import %s as ...` statement" % module
+        elif module:
+            what = "an import of %s" % module
+        else:
+            what = "an import statement"
         self._require_live(what, "no such import was found",
                            self._find(ok), "stmt", because)
 
@@ -470,29 +562,52 @@ class ConstructsMixin:
     _COMPREHENSIONS = (ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp)
 
     @classmethod
-    def _yields_directly(cls, fnode):
+    def _yields_directly(cls, fnode, yield_from_only=False):
         """True if `fnode`'s OWN body contains a real yield / yield from -- not
         one buried in a nested def/lambda (a different scope), and not a generator
         expression (its own scope, no ast.Yield at all). A `yield from` that only
-        delegates to a comprehension/generator expression does NOT count: that is
-        the forbidden genexpr wrapped in `yield from`, not the function producing
-        the stream itself (cf. each Ch10 dodges.py)."""
+        delegates to a comprehension/generator expression (directly or via a
+        local variable assigned one) does NOT count: that is the forbidden
+        genexpr wrapped in `yield from`, not the function producing the stream
+        itself (cf. each Ch10 dodges.py)."""
+        comp_vars = set()
+        stack = list(ast.iter_child_nodes(fnode))
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.Lambda)):
+                continue
+            if isinstance(node, ast.Assign) and isinstance(
+                    node.value, cls._COMPREHENSIONS):
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        comp_vars.add(t.id)
+            stack.extend(ast.iter_child_nodes(node))
+
         stack = list(ast.iter_child_nodes(fnode))
         while stack:
             node = stack.pop()
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
                                  ast.Lambda)):
                 continue                 # a different scope -- not fnode's yields
-            if isinstance(node, ast.Yield):
+            if isinstance(node, ast.Yield) and not yield_from_only:
                 return True
             if isinstance(node, ast.YieldFrom):
-                if not isinstance(node.value, cls._COMPREHENSIONS):
-                    return True
-                continue                 # disguised genexpr -- not the lesson
+                val = node.value
+                if isinstance(val, cls._COMPREHENSIONS):
+                    continue             # disguised genexpr -- not the lesson
+                if isinstance(val, ast.Name) and val.id in comp_vars:
+                    continue             # eager comprehension via local var
+                if (isinstance(val, ast.Call)
+                        and any(isinstance(a, cls._COMPREHENSIONS)
+                                or (isinstance(a, ast.Name) and a.id in comp_vars)
+                                for a in val.args)):
+                    continue             # list(genexpr) / sorted([...]) wrapper
+                return True
             stack.extend(ast.iter_child_nodes(node))
         return False
 
-    def uses_yield(self, name=None, because=""):
+    def uses_yield(self, name=None, yield_from=False, because=""):
         """yield / yield from (the generators chapter). AST-only: substituting
         a yield flips the function's generator-ness, which crashes callers and
         would make a LEGIT yield look dead under the clean-run rule.
@@ -507,19 +622,24 @@ class ConstructsMixin:
         expression also no longer counts: that is the forbidden genexpr in
         disguise, not `fn` producing the stream itself."""
         if name is None:
-            if not self._has(ast.Yield, ast.YieldFrom):
-                raise LessonNotUsedError("a yield statement",
-                                       "yield wasn't used", because)
+            types = (ast.YieldFrom,) if yield_from else (ast.Yield, ast.YieldFrom)
+            if not self._has(*types):
+                raise LessonNotUsedError(
+                    "a yield from statement" if yield_from else "a yield statement",
+                    "yield from wasn't used" if yield_from else "yield wasn't used",
+                    because)
             return
         defs = [n for n in ast.walk(self.tree())
                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and n.name == name]
-        if not any(self._yields_directly(d) for d in defs):
+        if not any(self._yields_directly(d, yield_from_only=yield_from)
+                   for d in defs):
+            what = ("yield from inside %s itself" % name if yield_from
+                    else "a yield inside %s itself" % name)
             raise LessonNotUsedError(
-                "a yield inside %s itself" % name,
-                "%s reaches its result without yield in its own body (a "
-                "generator expression, or a yield parked in another function, "
-                "isn't the lesson)" % name, because)
+                what,
+                "%s reaches its result without %s in its own body"
+                % (name, "yield from" if yield_from else "yield"), because)
 
     def uses_lambda(self, because=""):
         """A lambda expression. AST-only: a lambda's sentinel stand-in is not
@@ -539,7 +659,19 @@ class ConstructsMixin:
             if name is not None and n.name != name:
                 return False
             a = n.args
-            return bool(a.defaults) or any(d is not None for d in a.kw_defaults)
+            pos_all = list(a.posonlyargs) + list(a.args)
+            default_names = set()
+            if a.defaults:
+                for arg in pos_all[-len(a.defaults):]:
+                    default_names.add(arg.arg)
+            for arg, d in zip(a.kwonlyargs, a.kw_defaults):
+                if d is not None:
+                    default_names.add(arg.arg)
+            if not default_names:
+                return False
+            return any(isinstance(x, ast.Name) and isinstance(x.ctx, ast.Load)
+                       and x.id in default_names
+                       for stmt in n.body for x in ast.walk(stmt))
         if not any(ok(n) for n in ast.walk(self.tree())):
             raise LessonNotUsedError(
                 "a default parameter (def %s(..., x=value))" % (name or "f"),

@@ -126,13 +126,30 @@ def decode(seq):
         return TAB
     if seq == b"\x1b":                        # ESC with nothing after it
         return ESC
-    if seq[:1] == b"\x1b" and len(seq) >= 3 and seq[1:2] in (b"[", b"O"):
+    if seq[:1] == b"\x1b" and len(seq) == 3 and seq[1:2] in (b"[", b"O"):
         return _ARROWS.get(seq[2:3], ESC)     # arrow, or an unmapped sequence
+    if seq[:1] == b"\x1b":
+        return ESC
     try:
         text = seq.decode("utf-8")
     except UnicodeDecodeError:
         return ESC
     return text if len(text) == 1 and text.isprintable() else ESC
+
+
+def _utf8_width(first_byte):
+    if not first_byte:
+        return 1
+    b = first_byte[0]
+    if b < 0x80:
+        return 1
+    if (b & 0xE0) == 0xC0:
+        return 2
+    if (b & 0xF0) == 0xE0:
+        return 3
+    if (b & 0xF8) == 0xF0:
+        return 4
+    return 1
 
 
 def _read_posix():
@@ -150,11 +167,17 @@ def _read_posix():
             break
     ch = os.read(fd, 1)
     if ch != b"\x1b":
+        need = _utf8_width(ch)
+        while len(ch) < need and select.select([fd], [], [], _ESC_WINDOW)[0]:
+            more = os.read(fd, 1)
+            if not more:
+                break
+            ch += more
         return decode(ch)
     # ESC: read EXACTLY one escape sequence -- never gather past it, or a DOWN
     # immediately followed by ENTER (bytes buffered together as ESC [ B \r) would
     # swallow the \r and the next read_key would block. A lone ESC sends nothing
-    # within the window; ESC [ A / ESC O A is the 3-byte arrow form.
+    # within the window; CSI sequences end at a final byte in 0x40..0x7E.
     if not select.select([fd], [], [], _ESC_WINDOW)[0]:
         return ESC                            # nothing followed -> a real ESC
     intro = os.read(fd, 1)                     # '[' (CSI) or 'O' (SS3), usually
@@ -162,7 +185,16 @@ def _read_posix():
         return decode(b"\x1b" + intro)        # ESC + a plain key
     if not select.select([fd], [], [], _ESC_WINDOW)[0]:
         return ESC                            # malformed ESC [ with no final byte
-    return decode(b"\x1b" + intro + os.read(fd, 1))   # the arrow letter
+    seq = b"\x1b" + intro + os.read(fd, 1)
+    if intro == b"[":
+        while len(seq) < 16 and not (0x40 <= seq[-1] <= 0x7E):
+            if not select.select([fd], [], [], _ESC_WINDOW)[0]:
+                break
+            more = os.read(fd, 1)
+            if not more:
+                break
+            seq += more
+    return decode(seq)
 
 
 def _read_windows():
